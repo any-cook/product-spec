@@ -875,6 +875,7 @@ async function openSpec(id) {
     if (!doc.exists) { toast('規格書が見つかりません',true); return; }
     currentSpec = doc.data();
     ensureSpecDefaults(currentSpec);
+    previewVariant = -1;
     renderEditor();
     onMasterLoaded(function() {
       if (currentSpecId !== id) return; // 読込中に別の規格書へ切り替えた場合は何もしない
@@ -1568,10 +1569,17 @@ function renderEditor() {
     + '<div class="card"><h3>⑥ 1袋あたり合計金額</h3>'
     + '<div id="cost-result" style="background:#eef2f7;border-radius:8px;padding:14px"></div>'
     + '</div>'
+    // ⑦ 量目別
+    + '<div class="card"><h3>⑦ 量目別（1袋の量目違い）の原価・売価</h3>'
+    + '<p style="font-size:12px;color:#888;margin:-4px 0 8px">同じ配合で1袋の量目だけ違う商品を登録できます。原材料費・加工費・栄養成分は量目の比率で計算し、包材費と送料は量目ごとに入力できます（空欄なら基本と同じ）。規格書タブ・見積書でも量目を選べます。</p>'
+    + '<div id="variant-table"></div>'
+    + '<button class="btn btn-sm" style="margin-top:8px" onclick="addVariant()">＋ 量目を追加</button>'
+    + '</div>'
     + '</div>';
 
   // ---- 規格書プレビュー ----
   var prevHtml = '<div id="panel-preview" class="panel">'
+    + '<div id="variant-picker" style="display:none;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap"></div>'
     + '<div id="print-warn" class="print-warn" style="display:none"></div>'
     + '<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap">'
     +   '<strong>商品規格書 A4プレビュー</strong>'
@@ -2973,6 +2981,11 @@ function recalcCost() {
     sh += '</div>';
     ts.innerHTML = sh;
   }
+  renderVariants({
+    material: ingMaterial, lotPerBag: lotPerBag, labor: labor, utility: utility,
+    packaging: packaging, other: other, shipping: shipping, shippingMode: shippingMode,
+    sellPrice: sellPrice, mainRate: (co.profitRate || 20) === 'all' ? 20 : +(co.profitRate || 20)
+  });
 }
 
 // ===== 栄養再計算 =====
@@ -3319,7 +3332,18 @@ function genPreview() {
     onMasterLoaded(function(){ genPreview(); });
     return;
   }
-  collectForm();
+  if (!previewSkipCollect) collectForm();
+  renderVariantPicker();
+  var vlist = currentSpec.variants || [];
+  if (!previewSkipCollect && previewVariant >= 0 && vlist[previewVariant] && +vlist[previewVariant].g > 0) {
+    // 選んだ量目のデータで一時的に表示する
+    var baseSpec = currentSpec;
+    if (typeof recalcCost === 'function') { try { recalcCost(); } catch(e) {} }
+    currentSpec = variantSpec(baseSpec, vlist[previewVariant]);
+    previewSkipCollect = true;
+    try { genPreview(); } finally { previewSkipCollect = false; currentSpec = baseSpec; }
+    return;
+  }
   var b = currentSpec.basic;
   var n = currentSpec.nutrition;
   var pk = currentSpec.pkg;
@@ -3533,6 +3557,8 @@ function doPrint() {
   ].join('');
   var w = window.open('','_blank','width=900,height=750');
   var pn = ((currentSpec.basic && currentSpec.basic.pname) || '規格書').replace(/[\\\/:*?"<>|\s　]+/g, '');
+  var pvl = currentSpec.variants || [];
+  if (previewVariant >= 0 && pvl[previewVariant] && +pvl[previewVariant].g > 0) pn += '_' + variantLabel(pvl[previewVariant]).replace(/[\\\/:*?"<>|\s　]+/g, '');
   var dt = new Date();
   var fname = pn + '_規格書_' + dt.getFullYear() + ('0' + (dt.getMonth()+1)).slice(-2) + ('0' + dt.getDate()).slice(-2);
   var html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + h(fname) + '<' + '/title>';
@@ -3960,7 +3986,7 @@ async function renderSpecQuotePanel() {
   document.getElementById('qt-new-from-spec').addEventListener('click', function(){
     collectForm();
     currentQuote = makeNewQuote();
-    currentQuote.items = [quoteItemFromSpec(currentSpec)];
+    currentQuote.items = quoteItemsFromSpec(currentSpec);
     currentQuoteId = null;
     renderQuoteEditor();
     markQuoteDirty();
@@ -4033,6 +4059,8 @@ function qtFindSpec(it) {
 function qtProfitHint(it) {
   var sp = qtFindSpec(it);
   var cost = sp && sp.cost ? +sp.cost.subtotal : 0;
+  var qv = qtVariantFor(sp, it);
+  if (qv && qv.subtotal) cost = +qv.subtotal;
   var price = +String(it.price || '').replace(/[^\d.]/g, '');
   if (!cost) return '<span style="color:#bbb">—</span>';
   if (!price) return '<span style="color:#888">原価 ' + cost.toLocaleString() + '円</span>';
@@ -4179,6 +4207,21 @@ function newQuote(items) {
   renderQuoteEditor();
   quoteDirty = !!items;
 }
+// 規格書の基本＋量目別をすべて明細にする
+function quoteItemsFromSpec(spec) {
+  var items = [quoteItemFromSpec(spec)];
+  (spec.variants || []).forEach(function(v){
+    if (!(+v.g > 0)) return;
+    items.push({name: (spec.basic && spec.basic.pname) || '', price: v.sellPrice ? String(v.sellPrice) : '', weight: String(+v.g), perBox: '', lot: '', remark: '', specId: spec.id || currentSpecId || ''});
+  });
+  return items.slice(0, QT_ROWS);
+}
+// 明細の量目に合う量目別の売価・原価
+function qtVariantFor(sp, it) {
+  var w = +String(it.weight || '').replace(/[^\d.]/g, '');
+  if (!sp || !w) return null;
+  return (sp.variants || []).find(function(v){ return +v.g === w; }) || null;
+}
 function quoteItemFromSpec(spec) {
   var b = spec.basic || {}, c = spec.cost || {};
   var g = parseContentG(b.amount);
@@ -4297,6 +4340,17 @@ function renderQuoteEditor() {
       while (currentQuote.items.length <= i) currentQuote.items.push({});
       currentQuote.items[i][f] = el.value;
       if (f === 'name') delete currentQuote.items[i].specId;
+      if (f === 'weight') {
+        var spw = qtFindSpec(currentQuote.items[i]);
+        var qvw = qtVariantFor(spw, currentQuote.items[i]);
+        var pEl = quoteHost().querySelector('[data-qi="' + i + '"][data-qf="price"]');
+        var autoPrices = [String(spw && spw.cost && spw.cost.sellPrice || '')].concat(((spw && spw.variants) || []).map(function(v){ return String(v.sellPrice || ''); }));
+        var curP = String(currentQuote.items[i].price || '');
+        if (spw && (!curP || autoPrices.indexOf(curP) >= 0)) {
+          var np = qvw ? String(qvw.sellPrice || '') : (String(+String(currentQuote.items[i].weight).replace(/[^\d.]/g, '')) === String(parseContentG(spw.basic && spw.basic.amount)) ? String(spw.cost && spw.cost.sellPrice || '') : curP);
+          if (np && np !== curP) { currentQuote.items[i].price = np; if (pEl) pEl.value = np; }
+        }
+      }
       var hint = document.getElementById('qt-hint-' + i);
       if (hint) hint.innerHTML = qtProfitHint(currentQuote.items[i]);
       markQuoteDirty();
@@ -4430,6 +4484,127 @@ function printQuote() {
     w.focus();
     w.print();
   }, 700);
+}
+
+// ===== 量目別（1袋の量目違い） =====
+// 基本の量目（g）：内容量 → 無ければ原材料の使用量合計
+function baseBagG() {
+  var amtEl = document.getElementById('f-amount');
+  var g = parseContentG(amtEl ? amtEl.value : (currentSpec.basic && currentSpec.basic.amount));
+  return g || getBagBasis().totalG || 0;
+}
+function variantFactor(v) {
+  var bg = baseBagG();
+  return (bg > 0 && +v.g > 0) ? (+v.g / bg) : 1;
+}
+function variantLabel(v) { return (v.label && String(v.label).trim()) || ((+v.g || 0) + 'g'); }
+function addVariant() {
+  if (!currentSpec.variants) currentSpec.variants = [];
+  currentSpec.variants.push({g: '', label: '', packaging: '', shipping: ''});
+  setDirty(true);
+  recalcCost();
+  setTimeout(function(){
+    var els = document.querySelectorAll('#variant-table input[data-vf="g"]');
+    if (els.length) els[els.length - 1].focus();
+  }, 0);
+}
+function removeVariant(i) {
+  currentSpec.variants.splice(i, 1);
+  setDirty(true);
+  recalcCost();
+}
+function setVariantField(i, f, val) {
+  var v = currentSpec.variants[i]; if (!v) return;
+  v[f] = val;
+  setDirty(true);
+  // 入力欄のフォーカス移動中に表を作り直さないよう、少し遅らせて再計算
+  setTimeout(recalcCost, 0);
+}
+var lastCostParts = null;
+function renderVariants(c) {
+  if (c) lastCostParts = c;
+  c = lastCostParts;
+  var vs = currentSpec.variants || [];
+  var bg = baseBagG();
+  var n = currentSpec.nutrition || {};
+  vs.forEach(function(v){
+    var f = variantFactor(v);
+    var pk = (v.packaging !== '' && v.packaging != null) ? +v.packaging || 0 : c.packaging;
+    var sh = (v.shipping !== '' && v.shipping != null) ? +v.shipping || 0 : c.shipping;
+    var sub = (c.material + c.lotPerBag + c.labor + c.utility) * f + pk + c.other;
+    var cost = Math.ceil(sub);
+    // 売価は基本と同じ利益の計算方法・利益率
+    var method = (currentSpec.cost && currentSpec.cost.profitMethod) === 'markup' ? 'markup' : 'margin';
+    var vSell = method === 'markup' ? Math.ceil(cost * (1 + c.mainRate / 100)) : Math.ceil(cost / (1 - c.mainRate / 100));
+    v.subtotal = cost;
+    v.sellPrice = c.shippingMode === 'include' ? vSell + Math.ceil(sh) : vSell;
+    v.sellOnly = vSell;
+    v.nut = {e: Math.round((+n.e || 0) * f), p: Math.round((+n.p || 0) * f * 10) / 10, f: Math.round((+n.f || 0) * f * 10) / 10,
+             c: Math.round((+n.c || 0) * f * 10) / 10, s: Math.round((+n.s || 0) * f * 100) / 100};
+  });
+  var el = document.getElementById('variant-table');
+  if (!el) return;
+  var shipInc = c.shippingMode === 'include';
+  var head = '<tr style="background:#eef2f7;font-size:11px"><th style="padding:4px">量目(g)</th><th>表示名</th><th>比率</th><th>包材費(円)</th><th>送料(円/袋)</th><th>原価</th><th>売価（利益' + c.mainRate + '%）</th>' + (shipInc ? '<th>送料込み</th>' : '') + '<th>熱量</th><th></th></tr>';
+  var baseRow = '<tr style="background:#f8fafc;color:#555"><td style="padding:4px 6px">' + (bg || '—') + 'g</td><td>基本（' + h((currentSpec.basic && currentSpec.basic.amount) || '') + '）</td><td>1.00</td>'
+    + '<td style="text-align:right">' + c.packaging.toFixed(1) + '</td><td style="text-align:right">' + c.shipping.toFixed(1) + '</td>'
+    + '<td style="text-align:right">' + ((currentSpec.cost && currentSpec.cost.subtotal) || 0).toLocaleString() + '円</td>'
+    + '<td style="text-align:right;font-weight:700">' + c.sellPrice(c.mainRate).toLocaleString() + '円</td>'
+    + (shipInc ? '<td style="text-align:right">' + (c.sellPrice(c.mainRate) + Math.ceil(c.shipping)).toLocaleString() + '円</td>' : '')
+    + '<td style="text-align:right">' + (Math.round(+n.e || 0)) + 'kcal</td><td></td></tr>';
+  var rows = vs.map(function(v, i){
+    var f = variantFactor(v);
+    function inp(fld, ph, w) { return '<input data-vf="' + fld + '" data-vi="' + i + '" value="' + h(v[fld] == null ? '' : v[fld]) + '" placeholder="' + h(ph) + '" style="width:' + w + 'px;font-size:12px;padding:3px 5px" onchange="setVariantField(' + i + ',\'' + fld + '\',this.value)">'; }
+    return '<tr><td style="padding:3px">' + inp('g', '例：300', 64) + '</td>'
+      + '<td>' + inp('label', variantLabel(v), 110) + '</td>'
+      + '<td style="text-align:center">' + (+v.g > 0 ? f.toFixed(2) : '—') + '</td>'
+      + '<td>' + inp('packaging', c.packaging.toFixed(1), 70) + '</td>'
+      + '<td>' + inp('shipping', c.shipping.toFixed(1), 70) + '</td>'
+      + '<td style="text-align:right">' + (+v.g > 0 ? v.subtotal.toLocaleString() + '円' : '—') + '</td>'
+      + '<td style="text-align:right;font-weight:700;color:#15803d">' + (+v.g > 0 ? v.sellOnly.toLocaleString() + '円' : '—') + '</td>'
+      + (shipInc ? '<td style="text-align:right">' + (+v.g > 0 ? v.sellPrice.toLocaleString() + '円' : '—') + '</td>' : '')
+      + '<td style="text-align:right">' + (+v.g > 0 ? v.nut.e + 'kcal' : '—') + '</td>'
+      + '<td><button class="btn btn-sm" style="color:#c62828;padding:1px 6px" onclick="removeVariant(' + i + ')">✕</button></td></tr>';
+  }).join('');
+  el.innerHTML = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">' + head + baseRow + rows + '</table></div>'
+    + (vs.length ? '' : '<p style="font-size:12px;color:#888;margin-top:6px">量目別の登録はありません。</p>')
+    + (bg ? '' : '<p style="font-size:12px;color:#c62828;margin-top:6px">※ 基本情報の「内容量」を入力すると、量目の比率が正しく計算されます。</p>');
+}
+// 量目を反映した規格書データ（規格書タブ・印刷用）
+function variantSpec(base, v) {
+  var f = variantFactor(v);
+  var sp = JSON.parse(JSON.stringify(base));
+  sp.basic = sp.basic || {};
+  sp.basic.amount = variantLabel(v);
+  (sp.ings || []).forEach(function(ing){ if (+ing.amount > 0) ing.amount = Math.round(+ing.amount * f * 10) / 10; });
+  var n = sp.nutrition || {};
+  ['e','w','p','f','c','s','sf','fiber','su','ash'].forEach(function(k){
+    if (n[k] === '' || n[k] == null || isNaN(+n[k])) return;
+    var val = +n[k] * f;
+    n[k] = k === 'e' ? Math.round(val) : (k === 's' ? Math.round(val * 100) / 100 : Math.round(val * 10) / 10);
+  });
+  n.unit = '1袋（' + (+v.g) + 'g）当たり';
+  sp.nutrition = n;
+  if (sp.cost) { sp.cost.subtotal = v.subtotal; sp.cost.sellPrice = v.sellPrice; }
+  return sp;
+}
+var previewVariant = -1; // 規格書タブで表示中の量目（-1 = 基本）
+var previewSkipCollect = false;
+function setPreviewVariant(i) {
+  previewVariant = +i;
+  genPreview();
+}
+function renderVariantPicker() {
+  var el = document.getElementById('variant-picker');
+  if (!el || !currentSpec) return;
+  var vs = (currentSpec.variants || []).filter(function(v){ return +v.g > 0; });
+  if (!vs.length) { el.style.display = 'none'; previewVariant = -1; return; }
+  if (previewVariant >= (currentSpec.variants || []).length) previewVariant = -1;
+  var opts = '<option value="-1">基本（' + h((currentSpec.basic && currentSpec.basic.amount) || '') + '）</option>'
+    + (currentSpec.variants || []).map(function(v, i){ return +v.g > 0 ? '<option value="' + i + '"' + (previewVariant === i ? ' selected' : '') + '>' + h(variantLabel(v)) + '</option>' : ''; }).join('');
+  el.style.display = 'flex';
+  el.innerHTML = '<b style="font-size:13px;color:#1a3a5c">量目：</b><select onchange="setPreviewVariant(this.value)" style="width:auto;font-size:13px">' + opts + '</select>'
+    + '<span style="font-size:12px;color:#888">選んだ量目の内容量・配合量・栄養成分で規格書を表示・印刷します。</span>';
 }
 
 // ===== 起動 =====
