@@ -3360,8 +3360,20 @@ function genPreview() {
     if (wb !== wa) return wb - wa;
     return (parseFloat(b.ratio)||0) - (parseFloat(a.ratio)||0);
   });
+  // 原材料情報は「一括表示用 原材料名」（手で編集した内容を含む）の並び・名称で作る
+  var labelRows = buildIngRowsFromLabel(labelText);
   var rowNum = 0;
-  sortedIngs.forEach(function(ing){
+  if (labelRows) {
+    labelRows.forEach(function(r){
+      rowNum++;
+      ingRows += '<tr><td style="text-align:center">'+rowNum+'</td>';
+      ingRows += '<td>'+h(r.name)+'</td><td>'+h(r.origin)+'</td><td>'+h(r.allergens)+'</td>';
+      ingRows += '<td style="text-align:center">'+h(r.ratio||'社外秘')+'</td>';
+      ingRows += '<td>'+h(r.feature)+'</td><td>'+h(r.addUse)+'</td>';
+      ingRows += '<td style="text-align:center">'+h(r.gmo)+'</td></tr>';
+    });
+  } else sortedIngs.forEach(function(ing){
+
     // 水・飲料水・水（食品）は原材料情報から除外
     var nm = (ing.name || '').trim();
     if (nm === '水' || nm === '飲料水' || nm === '水（食品）' || nm === '食品水') return;
@@ -4605,6 +4617,81 @@ function renderVariantPicker() {
   el.style.display = 'flex';
   el.innerHTML = '<b style="font-size:13px;color:#1a3a5c">量目：</b><select onchange="setPreviewVariant(this.value)" style="width:auto;font-size:13px">' + opts + '</select>'
     + '<span style="font-size:12px;color:#888">選んだ量目の内容量・配合量・栄養成分で規格書を表示・印刷します。</span>';
+}
+
+// ===== 一括表示用 原材料名 → 規格書の原材料情報の行 =====
+// 「、」で区切る（括弧の中の「、」は区切りにしない）
+function splitLabelList(t) {
+  var out = [], buf = '', depth = 0;
+  String(t || '').split('').forEach(function(ch){
+    if (ch === '（' || ch === '(') depth++;
+    if (ch === '）' || ch === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (ch === '、' || ch === ',')) { if (buf.trim()) out.push(buf.trim()); buf = ''; return; }
+    buf += ch;
+  });
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+// 末尾の（…）を分ける
+function splitTrailParen(t) {
+  var m = String(t).match(/^(.*?)[（(]([^（()）]*)[）)]$/);
+  return m ? {base: m[1].trim(), paren: m[2].trim()} : {base: String(t).trim(), paren: ''};
+}
+function buildIngRowsFromLabel(labelText) {
+  var t = String(labelText || '').trim();
+  if (!t || !currentSpec || !currentSpec.ings) return null;
+  t = t.replace(AL_SUFFIX_RE, '').replace(/^（原産国：[^）]*）/, '');
+  var parts = t.split('／');
+  var nameTokens = splitLabelList(parts[0]);
+  var addTokens = parts.length > 1 ? splitLabelList(parts.slice(1).join('／')) : [];
+  if (!nameTokens.length && !addTokens.length) return null;
+  var ings = currentSpec.ings.filter(function(ing){ return ing.name && !isWaterIng(ing); });
+  function keysOf(ing) {
+    var m = findMaster(ing.name);
+    var ks = [getDispName(ing), ing.name, ing.generalName, m && m.generalName, m && m.name];
+    var use = (m && m.additiveUse) || ing.addUse;
+    var gn = (m && m.generalName) || ing.generalName || ing.name;
+    if (use) { ks.push(use + '（' + gn + '）'); ks.push(gn + '（' + use + '）'); ks.push(use); }
+    return ks.filter(Boolean).map(normParen);
+  }
+  var used = {};
+  function rowFor(token, isAdd) {
+    var sp = splitTrailParen(token);
+    var full = normParen(token), base = normParen(sp.base);
+    var hits = [];
+    ings.forEach(function(ing, i){
+      var ks = keysOf(ing);
+      if (ks.indexOf(full) >= 0 || ks.indexOf(base) >= 0) hits.push(i);
+    });
+    // 原材料と添加物の両方に名前が出る場合は、未使用のものを優先
+    var fresh = hits.filter(function(i){ return !used[i]; });
+    if (fresh.length) hits = fresh;
+    hits.forEach(function(i){ used[i] = true; });
+    var hi = hits.map(function(i){ return ings[i]; });
+    var first = hi[0];
+    var mat = first ? findMaster(first.name) : null;
+    var origin = first ? resolveOrigin(first, mat) : '';
+    // 名称の末尾の（産地）は原産地の欄に出すので名称からは外す
+    var name = token;
+    if (!isAdd && sp.paren && (!origin || normParen(sp.paren) === normParen(origin))) {
+      name = sp.base;
+      if (!origin) origin = sp.paren;
+    }
+    var als = [];
+    hi.forEach(function(ing){ String(ing.allergens || '').split(/[・、,\s]+/).filter(Boolean).forEach(function(a){ if (als.indexOf(a) < 0) als.push(a); }); });
+    var _validGmo = ['非組換え','組換え','不分別'];
+    return {
+      name: name,
+      origin: isAdd ? '' : origin,
+      allergens: als.join('・'),
+      ratio: hi.length === 1 ? (first.ratio || '') : '',
+      feature: first ? (first.feature || (mat && mat.isOrganic ? '有機' : '')) : '',
+      addUse: first ? (first.addUse || (mat && mat.additiveUse) || '') : '',
+      gmo: first && _validGmo.indexOf(first.gmo) !== -1 ? first.gmo : ''
+    };
+  }
+  return nameTokens.map(function(tk){ return rowFor(tk, false); })
+    .concat(addTokens.map(function(tk){ return rowFor(tk, true); }));
 }
 
 // ===== 起動 =====
