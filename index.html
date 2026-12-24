@@ -636,7 +636,7 @@ function makeEmptySpec() {
       // 商品名・名称・内容量は空欄で開始（記入例は薄文字で表示するだけで規格書には出ない）
       pname:'', ptype:'', amount:'', expiry:'製造日より365日',
       country:'日本', storage:'直射日光、高温多湿を避けて常温で保存してください。',
-      storage2:'要冷蔵', gmo:'無', preservative:'無', degradation:'本品特有の風味がなくなること',
+      storage2:'要冷蔵', sterilize:'気密性容器に密封し、加圧加熱殺菌', gmo:'無', preservative:'無', degradation:'本品特有の風味がなくなること',
       contami:'直射日光、高温多湿を避けて常温で保存してください。',
       mfr:'合同会社 エニクック', maddr:'福岡県筑紫野市阿志岐133-1', created:todayStr(),
       buyer:'', buyerAddr:'', buyerContact:''
@@ -1011,7 +1011,7 @@ async function confirmDelete() {
 function collectForm() {
   if (!currentSpec) return;
   var b = currentSpec.basic;
-  ['pname','ptype','amount','expiry','country','storage','storage2','gmo','preservative','degradation','contami','mfr','maddr','created','buyer','buyerAddr','buyerContact'].forEach(function(k){
+  ['pname','ptype','amount','expiry','country','storage','storage2','sterilize','gmo','preservative','degradation','contami','mfr','maddr','created','buyer','buyerAddr','buyerContact'].forEach(function(k){
     var el = document.getElementById('f-'+k); if(el) b[k] = el.value || '';
     else if (b[k] === undefined) b[k] = '';
   });
@@ -1141,6 +1141,7 @@ function renderEditor() {
     + '<div class="g2">'
     +   fld('保存方法（開封前）','text', 'f-storage',  h(b.storage),  exPh('storage')+' oninput="currentSpec.basic.storage=this.value"')
     +   fld('保存方法（開封後）','text', 'f-storage2', h(b.storage2), exPh('storage2')+' oninput="currentSpec.basic.storage2=this.value"')
+    +   fld('殺菌方法（レトルトの場合・空欄なら表示しない）','text', 'f-sterilize', h(b.sterilize == null ? '気密性容器に密封し、加圧加熱殺菌' : b.sterilize), 'placeholder="例：気密性容器に密封し、加圧加熱殺菌" oninput="currentSpec.basic.sterilize=this.value"')
     + '</div>'
     + '<div class="g2">'
     +   '<div class="field"><label class="fl">遺伝子組み換え</label><select id="f-gmo" onchange="currentSpec.basic.gmo=this.value">' + selOpts(['無','有','一部有'], b.gmo) + '</select></div>'
@@ -3453,6 +3454,8 @@ function genPreview() {
   html += '<tr><th>内容量</th><td>'+h(b.amount)+'</td></tr>';
   html += '<tr><th>賞味期限</th><td>'+h(b.expiry)+'</td></tr>';
   html += '<tr><th>保存方法</th><td style="font-size:6.5pt">'+h(b.storage)+'</td></tr>';
+  var ster = b.sterilize == null ? '気密性容器に密封し、加圧加熱殺菌' : String(b.sterilize).trim();
+  if (ster) html += '<tr><th>殺菌方法</th><td style="font-size:6.5pt">'+h(ster)+'</td></tr>';
   var chkSeller = document.getElementById('chk-show-seller');
   var showSeller = chkSeller && chkSeller.checked && b.buyer && b.buyer.trim();
   if (showSeller) {
